@@ -1414,7 +1414,7 @@
               if (payload.event === 'message' && typeof payload.message === 'string') {
                 if (payload.id && seenMessageIds.has(payload.id)) return;
                 if (payload.id) seenMessageIds.add(payload.id);
-                if (payload.message === CMD_CLEAR) return;
+                if (payload.message.trim() === CMD_CLEAR) return;
                 appendScannedCode(payload.message, payload.time);
               }
             } catch (_) {}
@@ -1463,19 +1463,24 @@
         });
 
         // Nút Xóa
-        btnClearTable.addEventListener('click', () => {
+        btnClearTable.addEventListener('click', async () => {
           if (scannedItems.length === 0) return;
           const confirmed = window.confirm(
             `Xóa toàn bộ ${scannedItems.length} mã QR trong bảng hiện tại để bắt đầu lượt quét mới?`
           );
           if (!confirmed) return;
           clearTableData();
-          // Gửi tín hiệu đồng bộ xóa bảng & bộ nhớ chống trùng sang điện thoại
-          fetch(`${NTFY_HTTP_BASE}/${encodeURIComponent(roomId)}?cache=no`, {
-            method: 'POST',
-            body: CMD_CLEAR
-          }).catch(() => {});
-          showToast('Đã làm trống bảng dữ liệu trên cả Laptop và Điện thoại.', 'info');
+          // Gửi lệnh xóa KHÔNG kèm cache=no (lệnh rỗng, không chứa dữ liệu QR) để điện thoại nhận được kể cả khi rớt mạng/tắt màn hình
+          try {
+            const res = await fetch(`${NTFY_HTTP_BASE}/${encodeURIComponent(roomId)}`, {
+              method: 'POST',
+              body: CMD_CLEAR
+            });
+            if (!res.ok) throw new Error('CLEAR_SYNC_FAILED');
+            showToast('Đã xóa bảng dữ liệu trên cả Laptop và Điện thoại.', 'info');
+          } catch (_) {
+            showToast('Đã xóa trên Laptop, nhưng chưa gửi được tín hiệu đồng bộ sang Điện thoại.', 'warning');
+          }
         });
 
         // Nút Sao chép link ghép đôi
@@ -1556,6 +1561,8 @@
         const phoneItems = [];
         const phoneCodeToRow = new Map();
         const seenSyncIds = new Set();
+        const seenClearIds = new Set();
+        let lastClearId = '';
 
         // Chống quét quá nhạy & chống báo trùng giả khi chưa kịp rút tay ra:
         // - Khi camera vẫn thấy cùng một mã liên tục (activeCode), liên tục gia hạn thời gian thấy mã đó
@@ -1622,6 +1629,44 @@
           updatePhoneTableUI();
         }
 
+        function handleClearSignal(clearId, showNotice) {
+          if (clearId && seenClearIds.has(clearId)) return false;
+          if (clearId) {
+            seenClearIds.add(clearId);
+            lastClearId = clearId;
+          }
+          const hadData = phoneItems.length > 0 || sentCodesSet.size > 0;
+          clearPhoneData();
+          if (showNotice && hadData) {
+            showToast('Laptop đã xóa bảng — sẵn sàng lượt quét mới.', 'info');
+          }
+          return true;
+        }
+
+        async function checkMissedClear() {
+          try {
+            const sinceParam = lastClearId ? encodeURIComponent(lastClearId) : 'all';
+            const res = await fetch(`${NTFY_HTTP_BASE}/${encodeURIComponent(roomId)}/json?poll=1&since=${sinceParam}`);
+            if (!res.ok) return false;
+            const text = await res.text();
+            const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+            let cleared = false;
+            for (const line of lines) {
+              try {
+                const payload = JSON.parse(line);
+                if (payload.event === 'message' && typeof payload.message === 'string' && payload.message.trim() === CMD_CLEAR) {
+                  if (handleClearSignal(payload.id, false)) {
+                    cleared = true;
+                  }
+                }
+              } catch (_) {}
+            }
+            return cleared;
+          } catch (_) {
+            return false;
+          }
+        }
+
         function connectPhoneSyncSocket() {
           manualSyncClose = false;
           if (syncReconnectTimer) {
@@ -1633,8 +1678,9 @@
             syncWs = null;
           }
 
+          const sinceParam = lastClearId ? encodeURIComponent(lastClearId) : 'all';
           try {
-            syncWs = new WebSocket(`${NTFY_WS_BASE}/${encodeURIComponent(roomId)}/ws`);
+            syncWs = new WebSocket(`${NTFY_WS_BASE}/${encodeURIComponent(roomId)}/ws?since=${sinceParam}`);
           } catch (_) {
             syncReconnectTimer = setTimeout(connectPhoneSyncSocket, RECONNECT_DELAY_MS);
             return;
@@ -1647,9 +1693,8 @@
               if (payload.id && seenSyncIds.has(payload.id)) return;
               if (payload.id) seenSyncIds.add(payload.id);
 
-              if (payload.message === CMD_CLEAR) {
-                clearPhoneData();
-                showToast('Laptop đã xóa bảng — sẵn sàng lượt quét mới.', 'info');
+              if (payload.message.trim() === CMD_CLEAR) {
+                handleClearSignal(payload.id, true);
                 return;
               }
 
@@ -1726,7 +1771,7 @@
           }
         }
 
-        function handleQrDecoded(decodedText) {
+        async function handleQrDecoded(decodedText) {
           const cleanCode = sanitizeQRText(decodedText);
           if (!cleanCode) return;
 
@@ -1743,7 +1788,7 @@
             return;
           }
 
-          // Đang gửi cùng mã đó -> bỏ qua
+          // Đang gửi hoặc đang kiểm tra cùng mã đó -> bỏ qua
           if (inFlightCodesSet.has(cleanCode)) {
             activeCode = cleanCode;
             activeCodeLastSeen = now;
@@ -1754,8 +1799,26 @@
           activeCode = cleanCode;
           activeCodeLastSeen = now;
 
-          // Quy tắc: Một mã chỉ quét được một lần (chỉ báo trùng khi thật sự quét lại mã cũ)
+          // Quy tắc: Một mã chỉ quét được một lần.
+          // Trước khi kết luận trùng, kiểm tra nhanh xem Laptop có vừa bấm Xóa lúc mạng/màn hình điện thoại bị ngủ không.
           if (sentCodesSet.has(cleanCode)) {
+            inFlightCodesSet.add(cleanCode);
+            let clearedByLaptop = false;
+            try {
+              clearedByLaptop = await checkMissedClear();
+            } finally {
+              inFlightCodesSet.delete(cleanCode);
+            }
+
+            if (clearedByLaptop) {
+              // Laptop vừa xóa bảng -> chấp nhận gửi lại mã này ngay lập tức
+              activeCode = cleanCode;
+              activeCodeLastSeen = Date.now();
+              lastSuccessScanTime = Date.now();
+              sendCodeToLaptop(cleanCode);
+              return;
+            }
+
             const existingRow = phoneCodeToRow.get(cleanCode);
             if (existingRow) {
               existingRow.classList.remove('row-dup');
@@ -1850,10 +1913,15 @@
 
         btnRestartCamera.addEventListener('click', () => {
           ensureAudioContext();
+          checkMissedClear();
+          if (!syncWs || syncWs.readyState !== WebSocket.OPEN) {
+            connectPhoneSyncSocket();
+          }
           startCamera();
         });
 
         window.addEventListener('online', () => {
+          checkMissedClear();
           if (!syncWs || syncWs.readyState !== WebSocket.OPEN) {
             connectPhoneSyncSocket();
           }
@@ -1867,9 +1935,11 @@
           }
         });
 
-        // Nhắc người dùng hoặc khôi phục khi bật lại màn hình điện thoại
+        // Khôi phục đồng bộ lệnh xóa & camera khi bật lại màn hình điện thoại
         document.addEventListener('visibilitychange', () => {
           if (document.visibilityState === 'visible') {
+            checkMissedClear();
+            connectPhoneSyncSocket();
             if (!html5QrCode || !html5QrCode.isScanning) {
               overlayEl.classList.remove('hidden');
               overlayTextEl.textContent = 'Camera đã tạm dừng khi tắt màn hình. Bấm "Bật lại Camera" để tiếp tục quét.';

@@ -761,6 +761,39 @@
       font-weight: 600;
     }
 
+    .phone-table-scroll {
+      overflow-y: auto;
+      overflow-x: auto;
+      max-height: 300px;
+      min-height: 170px;
+    }
+
+    #phone-view .table-toolbar {
+      padding: 12px 16px;
+    }
+
+    #phone-view table.data-table thead th,
+    #phone-view table.data-table tbody td {
+      padding: 9px 10px;
+    }
+
+    #phone-view .col-stt {
+      width: 48px;
+    }
+
+    #phone-view .col-code {
+      font-size: 13px;
+    }
+
+    #phone-view .col-time {
+      width: 82px;
+      font-size: 12px;
+    }
+
+    #phone-view .empty-state {
+      padding: 32px 16px;
+    }
+
     /* ===== TOAST NOTIFICATION ===== */
     .toast-container {
       position: fixed;
@@ -999,9 +1032,7 @@
             <span class="sent-counter-num" id="phone-sent-count">0</span>
             <span>mã</span>
           </div>
-          <button type="button" class="btn btn-ghost" id="btn-reset-phone-history" title="Xóa danh sách chống trùng trên điện thoại để bắt đầu lượt quét mới">
-            Đặt lại đếm
-          </button>
+          <span class="unique-tag">Mỗi mã 1 lần</span>
         </div>
 
         <div class="scanner-stage" id="scanner-stage">
@@ -1033,9 +1064,44 @@
 
         <div class="phone-room-meta">
           <span>Phòng đang kết nối: <code id="phone-room-label">---</code></span>
-          <span>Mỗi mã chỉ quét 1 lần</span>
+          <span>Đồng bộ trực tiếp với Laptop</span>
         </div>
       </div>
+
+      <!-- Bảng dữ liệu đồng bộ giống Laptop -->
+      <section class="card table-card" aria-label="Bảng dữ liệu đã quét trên Điện thoại">
+        <div class="table-toolbar">
+          <div class="table-title-group">
+            <h2 class="panel-title">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+                <line x1="3" y1="9" x2="21" y2="9"></line>
+                <line x1="9" y1="21" x2="9" y2="9"></line>
+              </svg>
+              Bảng nhận dữ liệu trực tiếp
+            </h2>
+            <span class="count-badge">Tổng: <span id="phone-total-count">0</span> mã</span>
+          </div>
+        </div>
+
+        <div class="phone-table-scroll" id="phone-table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th class="col-stt">STT</th>
+                <th>Nội dung mã QR</th>
+                <th class="col-time">Giờ quét</th>
+              </tr>
+            </thead>
+            <tbody id="phone-table-body"></tbody>
+          </table>
+
+          <div class="empty-state" id="phone-empty-state">
+            <div class="empty-title">Chưa có mã QR nào</div>
+            <p class="empty-desc">Các mã bạn quét sẽ hiển thị đồng bộ tại đây giống hệt bảng trên Laptop.</p>
+          </div>
+        </div>
+      </section>
     </section>
   </main>
 
@@ -1051,6 +1117,7 @@
       const GLOBAL_SCAN_COOLDOWN_MS = 800;
       const SAME_CODE_GRACE_MS = 2500;
       const ROOM_REGEX = /^[-_A-Za-z0-9]{6,64}$/;
+      const CMD_CLEAR = '__QRS_CLEAR__';
 
       // ===== TIỆN ÍCH CHUNG =====
       function sanitizeQRText(raw) {
@@ -1347,6 +1414,7 @@
               if (payload.event === 'message' && typeof payload.message === 'string') {
                 if (payload.id && seenMessageIds.has(payload.id)) return;
                 if (payload.id) seenMessageIds.add(payload.id);
+                if (payload.message === CMD_CLEAR) return;
                 appendScannedCode(payload.message, payload.time);
               }
             } catch (_) {}
@@ -1402,7 +1470,12 @@
           );
           if (!confirmed) return;
           clearTableData();
-          showToast('Đã làm trống bảng dữ liệu.', 'info');
+          // Gửi tín hiệu đồng bộ xóa bảng & bộ nhớ chống trùng sang điện thoại
+          fetch(`${NTFY_HTTP_BASE}/${encodeURIComponent(roomId)}?cache=no`, {
+            method: 'POST',
+            body: CMD_CLEAR
+          }).catch(() => {});
+          showToast('Đã làm trống bảng dữ liệu trên cả Laptop và Điện thoại.', 'info');
         });
 
         // Nút Sao chép link ghép đôi
@@ -1448,13 +1521,16 @@
         const roomId = String(rawRoomId || '').trim();
         const roomLabel = document.getElementById('phone-room-label');
         const sentCountEl = document.getElementById('phone-sent-count');
+        const phoneTotalCountEl = document.getElementById('phone-total-count');
+        const phoneTbody = document.getElementById('phone-table-body');
+        const phoneEmptyState = document.getElementById('phone-empty-state');
+        const phoneScrollArea = document.getElementById('phone-table-scroll');
         const lastCodeEl = document.getElementById('phone-last-code');
         const scanBadgeEl = document.getElementById('phone-scan-badge');
         const stageEl = document.getElementById('scanner-stage');
         const overlayEl = document.getElementById('camera-overlay');
         const overlayTextEl = document.getElementById('camera-overlay-text');
         const btnRestartCamera = document.getElementById('btn-restart-camera');
-        const btnResetHistory = document.getElementById('btn-reset-phone-history');
 
         roomLabel.textContent = roomId || 'Không hợp lệ';
 
@@ -1472,7 +1548,14 @@
 
         let html5QrCode = null;
         let isStarting = false;
-        let sentCount = 0;
+        let syncWs = null;
+        let syncReconnectTimer = null;
+        let manualSyncClose = false;
+
+        // Dữ liệu bảng trên điện thoại đồng bộ giống hệt Laptop (lưu trên RAM)
+        const phoneItems = [];
+        const phoneCodeToRow = new Map();
+        const seenSyncIds = new Set();
 
         // Chống quét quá nhạy & chống báo trùng giả khi chưa kịp rút tay ra:
         // - Khi camera vẫn thấy cùng một mã liên tục (activeCode), liên tục gia hạn thời gian thấy mã đó
@@ -1483,6 +1566,107 @@
         let lastSuccessScanTime = 0;
         const sentCodesSet = new Set();
         const inFlightCodesSet = new Set();
+
+        function updatePhoneTableUI() {
+          const count = phoneItems.length;
+          sentCountEl.textContent = String(count);
+          phoneTotalCountEl.textContent = String(count);
+          phoneEmptyState.classList.toggle('hidden', count > 0);
+        }
+
+        function appendPhoneRow(rawCode, timestamp) {
+          const cleanCode = sanitizeQRText(rawCode);
+          if (!cleanCode || phoneCodeToRow.has(cleanCode)) return;
+
+          const timeStr = formatTime(timestamp ? new Date(timestamp * 1000) : new Date());
+          const stt = phoneItems.length + 1;
+          phoneItems.push({ stt, code: cleanCode, time: timeStr });
+          sentCodesSet.add(cleanCode);
+
+          const tr = document.createElement('tr');
+          tr.className = 'row-new';
+
+          const tdStt = document.createElement('td');
+          tdStt.className = 'col-stt';
+          tdStt.textContent = String(stt);
+
+          const tdCode = document.createElement('td');
+          tdCode.className = 'col-code';
+          tdCode.textContent = cleanCode;
+
+          const tdTime = document.createElement('td');
+          tdTime.className = 'col-time';
+          tdTime.textContent = timeStr;
+
+          tr.appendChild(tdStt);
+          tr.appendChild(tdCode);
+          tr.appendChild(tdTime);
+          phoneTbody.appendChild(tr);
+
+          phoneCodeToRow.set(cleanCode, tr);
+          updatePhoneTableUI();
+          phoneScrollArea.scrollTop = phoneScrollArea.scrollHeight;
+        }
+
+        function clearPhoneData() {
+          phoneItems.length = 0;
+          phoneCodeToRow.clear();
+          sentCodesSet.clear();
+          activeCode = '';
+          activeCodeLastSeen = 0;
+          lastSuccessScanTime = 0;
+          phoneTbody.textContent = '';
+          lastCodeEl.classList.add('placeholder');
+          lastCodeEl.textContent = 'Đưa mã QR vào khung vuông ở giữa màn hình...';
+          scanBadgeEl.classList.add('hidden');
+          updatePhoneTableUI();
+        }
+
+        function connectPhoneSyncSocket() {
+          manualSyncClose = false;
+          if (syncReconnectTimer) {
+            clearTimeout(syncReconnectTimer);
+            syncReconnectTimer = null;
+          }
+          if (syncWs) {
+            try { syncWs.close(); } catch (_) {}
+            syncWs = null;
+          }
+
+          try {
+            syncWs = new WebSocket(`${NTFY_WS_BASE}/${encodeURIComponent(roomId)}/ws`);
+          } catch (_) {
+            syncReconnectTimer = setTimeout(connectPhoneSyncSocket, RECONNECT_DELAY_MS);
+            return;
+          }
+
+          syncWs.onmessage = (event) => {
+            try {
+              const payload = JSON.parse(event.data);
+              if (payload.event !== 'message' || typeof payload.message !== 'string') return;
+              if (payload.id && seenSyncIds.has(payload.id)) return;
+              if (payload.id) seenSyncIds.add(payload.id);
+
+              if (payload.message === CMD_CLEAR) {
+                clearPhoneData();
+                showToast('Laptop đã xóa bảng — sẵn sàng lượt quét mới.', 'info');
+                return;
+              }
+
+              const cleanCode = sanitizeQRText(payload.message);
+              if (cleanCode && !phoneCodeToRow.has(cleanCode)) {
+                appendPhoneRow(cleanCode, payload.time);
+              }
+            } catch (_) {}
+          };
+
+          syncWs.onclose = () => {
+            syncWs = null;
+            if (!manualSyncClose && !syncReconnectTimer) {
+              syncReconnectTimer = setTimeout(connectPhoneSyncSocket, RECONNECT_DELAY_MS);
+            }
+          };
+        }
 
         function flashStage(className) {
           stageEl.classList.remove('flash-ok', 'flash-dup', 'flash-err');
@@ -1517,9 +1701,7 @@
               throw new Error('HTTP_' + response.status);
             }
 
-            sentCodesSet.add(cleanCode);
-            sentCount += 1;
-            sentCountEl.textContent = String(sentCount);
+            appendPhoneRow(cleanCode);
             setScanFeedback(cleanCode, 'Đã gửi thành công', 'ok');
             flashStage('flash-ok');
             playSuccessBeep();
@@ -1574,6 +1756,13 @@
 
           // Quy tắc: Một mã chỉ quét được một lần (chỉ báo trùng khi thật sự quét lại mã cũ)
           if (sentCodesSet.has(cleanCode)) {
+            const existingRow = phoneCodeToRow.get(cleanCode);
+            if (existingRow) {
+              existingRow.classList.remove('row-dup');
+              void existingRow.offsetWidth;
+              existingRow.classList.add('row-dup');
+              existingRow.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
             setScanFeedback(cleanCode, 'Mã đã quét rồi (bỏ qua)', 'dup');
             flashStage('flash-dup');
             playDuplicateBeep();
@@ -1664,20 +1853,18 @@
           startCamera();
         });
 
-        btnResetHistory.addEventListener('click', () => {
-          if (sentCount === 0 && sentCodesSet.size === 0) return;
-          const ok = window.confirm('Đặt lại bộ đếm và danh sách chống trùng trên điện thoại cho lượt quét mới?');
-          if (!ok) return;
-          sentCount = 0;
-          sentCodesSet.clear();
-          activeCode = '';
-          activeCodeLastSeen = 0;
-          lastSuccessScanTime = 0;
-          sentCountEl.textContent = '0';
-          lastCodeEl.classList.add('placeholder');
-          lastCodeEl.textContent = 'Đưa mã QR vào khung vuông ở giữa màn hình...';
-          scanBadgeEl.classList.add('hidden');
-          showToast('Đã đặt lại phiên quét trên điện thoại.', 'info');
+        window.addEventListener('online', () => {
+          if (!syncWs || syncWs.readyState !== WebSocket.OPEN) {
+            connectPhoneSyncSocket();
+          }
+        });
+
+        window.addEventListener('beforeunload', () => {
+          manualSyncClose = true;
+          if (syncReconnectTimer) clearTimeout(syncReconnectTimer);
+          if (syncWs) {
+            try { syncWs.close(); } catch (_) {}
+          }
         });
 
         // Nhắc người dùng hoặc khôi phục khi bật lại màn hình điện thoại
@@ -1691,7 +1878,9 @@
           }
         });
 
-        // Tự động mở camera ngay khi vào trang
+        // Kết nối kênh đồng bộ & tự động mở camera ngay khi vào trang
+        updatePhoneTableUI();
+        connectPhoneSyncSocket();
         startCamera();
       }
 

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#03045E" />
   <meta name="description" content="Quét mã QR từ camera điện thoại 4G và chuyển dữ liệu thời gian thực sang laptop để dán trực tiếp vào Excel." />
-  <title>Quét QR sang Excel — Truyền dữ liệu thời gian thực</title>
+  <title>Quét QR</title>
 
   <!-- Font chữ hiện đại kèm fallback hệ thống nếu tường lửa chặn Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -846,7 +846,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <span class="brand-title">Quét QR sang Excel</span>
+          <span class="brand-title">Quét QR</span>
           <span class="brand-subtitle" id="header-subtitle">Truyền mã QR thời gian thực từ điện thoại 4G sang Laptop</span>
         </div>
       </div>
@@ -946,16 +946,7 @@
                 <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
                 <rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect>
               </svg>
-              <span id="copy-excel-label">Copy cột dán Excel</span>
-            </button>
-
-            <button type="button" class="btn btn-secondary" id="btn-export-csv" disabled>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                <polyline points="7 10 12 15 17 10"></polyline>
-                <line x1="12" y1="15" x2="12" y2="3"></line>
-              </svg>
-              <span>Tải CSV</span>
+              <span id="copy-excel-label">Copy dữ liệu</span>
             </button>
 
             <button type="button" class="btn btn-danger-outline" id="btn-clear-table" disabled>
@@ -1057,7 +1048,8 @@
       const NTFY_HTTP_BASE = 'https://ntfy.sh';
       const NTFY_WS_BASE = 'wss://ntfy.sh';
       const RECONNECT_DELAY_MS = 2000;
-      const DUPLICATE_DEBOUNCE_MS = 1500;
+      const GLOBAL_SCAN_COOLDOWN_MS = 800;
+      const SAME_CODE_GRACE_MS = 2500;
       const ROOM_REGEX = /^[-_A-Za-z0-9]{6,64}$/;
 
       // ===== TIỆN ÍCH CHUNG =====
@@ -1078,17 +1070,6 @@
         const mm = String(d.getMinutes()).padStart(2, '0');
         const ss = String(d.getSeconds()).padStart(2, '0');
         return `${hh}:${mm}:${ss}`;
-      }
-
-      function formatTimestampForFile(date) {
-        const d = date instanceof Date ? date : new Date();
-        const yyyy = d.getFullYear();
-        const MM = String(d.getMonth() + 1).padStart(2, '0');
-        const dd = String(d.getDate()).padStart(2, '0');
-        const hh = String(d.getHours()).padStart(2, '0');
-        const mm = String(d.getMinutes()).padStart(2, '0');
-        const ss = String(d.getSeconds()).padStart(2, '0');
-        return `${yyyy}${MM}${dd}-${hh}${mm}${ss}`;
       }
 
       function setHeaderStatus(state, text) {
@@ -1189,7 +1170,7 @@
       // ===== CHẾ ĐỘ LAPTOP =====
       function initLaptopMode() {
         document.getElementById('laptop-view').classList.remove('hidden');
-        document.getElementById('header-subtitle').textContent = 'Chế độ Laptop — Nhận dữ liệu trực tiếp & xuất Excel';
+        document.getElementById('header-subtitle').textContent = 'Chế độ Laptop — Nhận dữ liệu trực tiếp';
 
         let roomId = '';
         let pairingUrl = '';
@@ -1211,7 +1192,6 @@
 
         const btnCopyExcel = document.getElementById('btn-copy-excel');
         const copyExcelLabel = document.getElementById('copy-excel-label');
-        const btnExportCsv = document.getElementById('btn-export-csv');
         const btnClearTable = document.getElementById('btn-clear-table');
         const btnCopyLink = document.getElementById('btn-copy-link');
         const btnNewSession = document.getElementById('btn-new-session');
@@ -1245,7 +1225,6 @@
           const hasData = count > 0;
           emptyState.classList.toggle('hidden', hasData);
           btnCopyExcel.disabled = !hasData;
-          btnExportCsv.disabled = !hasData;
           btnClearTable.disabled = !hasData;
         }
 
@@ -1395,7 +1374,7 @@
           connectWebSocket();
         }
 
-        // Nút Copy cột dán Excel
+        // Nút Copy dữ liệu
         let copyResetTimer = null;
         btnCopyExcel.addEventListener('click', async () => {
           if (scannedItems.length === 0) return;
@@ -1404,36 +1383,15 @@
             await copyTextToClipboard(columnText);
             btnCopyExcel.classList.add('btn-success');
             copyExcelLabel.textContent = `Đã sao chép (${scannedItems.length} mã)!`;
-            showToast(`Đã sao chép ${scannedItems.length} mã — bấm Ctrl + V vào Excel để dán.`, 'success');
+            showToast(`Đã sao chép ${scannedItems.length} mã — bấm Ctrl + V để dán.`, 'success');
             if (copyResetTimer) clearTimeout(copyResetTimer);
             copyResetTimer = setTimeout(() => {
               btnCopyExcel.classList.remove('btn-success');
-              copyExcelLabel.textContent = 'Copy cột dán Excel';
+              copyExcelLabel.textContent = 'Copy dữ liệu';
             }, 2200);
           } catch (_) {
             showToast('Trình duyệt từ chối quyền Clipboard. Vui lòng thử lại.', 'error');
           }
-        });
-
-        // Nút Tải CSV (kèm UTF-8 BOM chuẩn Excel tiếng Việt)
-        btnExportCsv.addEventListener('click', () => {
-          if (scannedItems.length === 0) return;
-          const escapeCsv = (val) => `"${String(val).replace(/"/g, '""')}"`;
-          const header = ['STT', 'Nội dung mã QR', 'Giờ quét'].map(escapeCsv).join(',');
-          const rows = scannedItems.map((item) =>
-            [item.stt, sanitizeQRText(item.code), item.time].map(escapeCsv).join(',')
-          );
-          const csvContent = '\uFEFF' + [header, ...rows].join('\r\n');
-          const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `qr-kiem-ke-${formatTimestampForFile(new Date())}.csv`;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
-          showToast(`Đã xuất file CSV (${scannedItems.length} mã).`, 'success');
         });
 
         // Nút Xóa
@@ -1516,9 +1474,13 @@
         let isStarting = false;
         let sentCount = 0;
 
-        // Chống quét trùng: 1.5s liên tiếp + mỗi mã chỉ quét 1 lần
-        let lastTriggerCode = '';
-        let lastTriggerTime = 0;
+        // Chống quét quá nhạy & chống báo trùng giả khi chưa kịp rút tay ra:
+        // - Khi camera vẫn thấy cùng một mã liên tục (activeCode), liên tục gia hạn thời gian thấy mã đó
+        //   và im lặng bỏ qua; chỉ cảnh báo trùng khi người dùng đã rút camera ra >= 2.5s (hoặc quét mã khác) rồi quay lại.
+        // - Nghỉ 0.8s sau mỗi lần quét thành công để thao tác chuyển tem mượt mà, không quét nhầm.
+        let activeCode = '';
+        let activeCodeLastSeen = 0;
+        let lastSuccessScanTime = 0;
         const sentCodesSet = new Set();
         const inFlightCodesSet = new Set();
 
@@ -1565,6 +1527,10 @@
               try { navigator.vibrate(60); } catch (_) {}
             }
           } catch (err) {
+            // Cho phép người dùng quét lại ngay nếu lỗi mạng
+            activeCode = '';
+            activeCodeLastSeen = 0;
+            lastSuccessScanTime = Date.now();
             flashStage('flash-err');
             if (err && err.message === 'RATE_LIMIT') {
               setScanFeedback(cleanCode, 'Quét quá nhanh, chờ 2s', 'err');
@@ -1584,19 +1550,29 @@
 
           const now = Date.now();
 
-          // Chống quét trùng liên tiếp trong vòng 1.5 giây khi giữ tay lâu
-          if (cleanCode === lastTriggerCode && (now - lastTriggerTime) < DUPLICATE_DEBOUNCE_MS) {
+          // Nếu camera vẫn đang hướng vào đúng mã vừa xử lý (chưa rút tay ra) -> gia hạn & bỏ qua im lặng
+          if (cleanCode === activeCode && (now - activeCodeLastSeen) < SAME_CODE_GRACE_MS) {
+            activeCodeLastSeen = now;
             return;
           }
-          lastTriggerCode = cleanCode;
-          lastTriggerTime = now;
+
+          // Đang trong nhịp nghỉ ngắn (0.8s) sau lần quét trước -> bỏ qua để tránh quét nhầm khi di chuyển tay
+          if ((now - lastSuccessScanTime) < GLOBAL_SCAN_COOLDOWN_MS) {
+            return;
+          }
 
           // Đang gửi cùng mã đó -> bỏ qua
           if (inFlightCodesSet.has(cleanCode)) {
+            activeCode = cleanCode;
+            activeCodeLastSeen = now;
             return;
           }
 
-          // Quy tắc: Một mã chỉ quét được một lần
+          // Ghi nhận mã hiện đang nằm trước ống kính
+          activeCode = cleanCode;
+          activeCodeLastSeen = now;
+
+          // Quy tắc: Một mã chỉ quét được một lần (chỉ báo trùng khi thật sự quét lại mã cũ)
           if (sentCodesSet.has(cleanCode)) {
             setScanFeedback(cleanCode, 'Mã đã quét rồi (bỏ qua)', 'dup');
             flashStage('flash-dup');
@@ -1607,6 +1583,7 @@
             return;
           }
 
+          lastSuccessScanTime = now;
           sendCodeToLaptop(cleanCode);
         }
 
@@ -1693,8 +1670,9 @@
           if (!ok) return;
           sentCount = 0;
           sentCodesSet.clear();
-          lastTriggerCode = '';
-          lastTriggerTime = 0;
+          activeCode = '';
+          activeCodeLastSeen = 0;
+          lastSuccessScanTime = 0;
           sentCountEl.textContent = '0';
           lastCodeEl.classList.add('placeholder');
           lastCodeEl.textContent = 'Đưa mã QR vào khung vuông ở giữa màn hình...';

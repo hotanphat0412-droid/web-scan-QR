@@ -542,6 +542,34 @@
       text-align: right;
     }
 
+    .col-action {
+      width: 46px;
+      text-align: center;
+      padding-left: 4px !important;
+      padding-right: 10px !important;
+    }
+
+    .btn-row-delete {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      background-color: transparent;
+      color: #94A3B8;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .btn-row-delete:hover,
+    .btn-row-delete:active {
+      background-color: var(--danger-soft);
+      color: var(--danger);
+      border-color: #FECACA;
+    }
+
     .empty-state {
       padding: 64px 24px;
       text-align: center;
@@ -786,8 +814,14 @@
     }
 
     #phone-view .col-time {
-      width: 82px;
+      width: 78px;
       font-size: 12px;
+    }
+
+    #phone-view .col-action {
+      width: 38px;
+      padding-left: 2px !important;
+      padding-right: 6px !important;
     }
 
     #phone-view .empty-state {
@@ -1001,6 +1035,7 @@
                 <th class="col-stt">STT</th>
                 <th>Nội dung mã QR</th>
                 <th class="col-time">Giờ quét</th>
+                <th class="col-action" aria-label="Xóa dòng"></th>
               </tr>
             </thead>
             <tbody id="qr-table-body"></tbody>
@@ -1091,6 +1126,7 @@
                 <th class="col-stt">STT</th>
                 <th>Nội dung mã QR</th>
                 <th class="col-time">Giờ quét</th>
+                <th class="col-action" aria-label="Xóa dòng"></th>
               </tr>
             </thead>
             <tbody id="phone-table-body"></tbody>
@@ -1118,6 +1154,22 @@
       const SAME_CODE_GRACE_MS = 2500;
       const ROOM_REGEX = /^[-_A-Za-z0-9]{6,64}$/;
       const CMD_CLEAR = '__QRS_CLEAR__';
+      const CMD_DELETE_PREFIX = '__QRS_DELETE__:';
+
+      function createRowDeleteButton(onClick) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-row-delete';
+        btn.title = 'Xóa mã này';
+        btn.setAttribute('aria-label', 'Xóa mã này');
+        btn.innerHTML =
+          '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
+          '<line x1="18" y1="6" x2="6" y2="18"></line>' +
+          '<line x1="6" y1="6" x2="18" y2="18"></line>' +
+          '</svg>';
+        btn.addEventListener('click', onClick);
+        return btn;
+      }
 
       // ===== TIỆN ÍCH CHUNG =====
       function sanitizeQRText(raw) {
@@ -1332,9 +1384,14 @@
           tdTime.className = 'col-time';
           tdTime.textContent = timeStr;
 
+          const tdAction = document.createElement('td');
+          tdAction.className = 'col-action';
+          tdAction.appendChild(createRowDeleteButton(() => removeLaptopCode(cleanCode, true)));
+
           tr.appendChild(tdStt);
           tr.appendChild(tdCode);
           tr.appendChild(tdTime);
+          tr.appendChild(tdAction);
           tbody.appendChild(tr);
 
           scannedCodeToRow.set(cleanCode, tr);
@@ -1342,6 +1399,38 @@
 
           // Tự động cuộn xuống dòng mới nhất
           scrollArea.scrollTop = scrollArea.scrollHeight;
+        }
+
+        function removeLaptopCode(code, broadcast) {
+          const cleanCode = sanitizeQRText(code);
+          if (!cleanCode || !scannedCodeToRow.has(cleanCode)) return;
+
+          const row = scannedCodeToRow.get(cleanCode);
+          if (row) row.remove();
+          scannedCodeToRow.delete(cleanCode);
+
+          const idx = scannedItems.findIndex((item) => item.code === cleanCode);
+          if (idx !== -1) scannedItems.splice(idx, 1);
+
+          // Đánh lại số thứ tự STT 1..N sau khi xóa dòng
+          Array.from(tbody.children).forEach((tr, i) => {
+            const sttNum = i + 1;
+            const sttCell = tr.querySelector('.col-stt');
+            if (sttCell) sttCell.textContent = String(sttNum);
+            if (scannedItems[i]) scannedItems[i].stt = sttNum;
+          });
+
+          updateTableUIState();
+
+          if (broadcast) {
+            fetch(`${NTFY_HTTP_BASE}/${encodeURIComponent(roomId)}?cache=no`, {
+              method: 'POST',
+              body: CMD_DELETE_PREFIX + cleanCode
+            }).catch(() => {});
+            showToast(`Đã xóa mã: ${cleanCode}`, 'info');
+          } else {
+            showToast(`Điện thoại đã xóa mã: ${cleanCode}`, 'info');
+          }
         }
 
         function clearTableData() {
@@ -1414,7 +1503,12 @@
               if (payload.event === 'message' && typeof payload.message === 'string') {
                 if (payload.id && seenMessageIds.has(payload.id)) return;
                 if (payload.id) seenMessageIds.add(payload.id);
-                if (payload.message.trim() === CMD_CLEAR) return;
+                const msg = payload.message.trim();
+                if (msg === CMD_CLEAR) return;
+                if (msg.startsWith(CMD_DELETE_PREFIX)) {
+                  removeLaptopCode(msg.slice(CMD_DELETE_PREFIX.length), false);
+                  return;
+                }
                 appendScannedCode(payload.message, payload.time);
               }
             } catch (_) {}
@@ -1605,14 +1699,63 @@
           tdTime.className = 'col-time';
           tdTime.textContent = timeStr;
 
+          const tdAction = document.createElement('td');
+          tdAction.className = 'col-action';
+          tdAction.appendChild(createRowDeleteButton(() => removePhoneCode(cleanCode, true)));
+
           tr.appendChild(tdStt);
           tr.appendChild(tdCode);
           tr.appendChild(tdTime);
+          tr.appendChild(tdAction);
           phoneTbody.appendChild(tr);
 
           phoneCodeToRow.set(cleanCode, tr);
           updatePhoneTableUI();
           phoneScrollArea.scrollTop = phoneScrollArea.scrollHeight;
+        }
+
+        function removePhoneCode(code, broadcast) {
+          const cleanCode = sanitizeQRText(code);
+          if (!cleanCode || !phoneCodeToRow.has(cleanCode)) return;
+
+          const row = phoneCodeToRow.get(cleanCode);
+          if (row) row.remove();
+          phoneCodeToRow.delete(cleanCode);
+          sentCodesSet.delete(cleanCode);
+
+          if (activeCode === cleanCode) {
+            activeCode = '';
+            activeCodeLastSeen = 0;
+          }
+
+          const idx = phoneItems.findIndex((item) => item.code === cleanCode);
+          if (idx !== -1) phoneItems.splice(idx, 1);
+
+          // Đánh lại số thứ tự STT 1..N sau khi xóa dòng
+          Array.from(phoneTbody.children).forEach((tr, i) => {
+            const sttNum = i + 1;
+            const sttCell = tr.querySelector('.col-stt');
+            if (sttCell) sttCell.textContent = String(sttNum);
+            if (phoneItems[i]) phoneItems[i].stt = sttNum;
+          });
+
+          if (phoneItems.length === 0) {
+            lastCodeEl.classList.add('placeholder');
+            lastCodeEl.textContent = 'Đưa mã QR vào khung vuông ở giữa màn hình...';
+            scanBadgeEl.classList.add('hidden');
+          }
+
+          updatePhoneTableUI();
+
+          if (broadcast) {
+            fetch(`${NTFY_HTTP_BASE}/${encodeURIComponent(roomId)}?cache=no`, {
+              method: 'POST',
+              body: CMD_DELETE_PREFIX + cleanCode
+            }).catch(() => {});
+            showToast(`Đã xóa mã: ${cleanCode}`, 'info');
+          } else {
+            showToast(`Laptop đã xóa mã: ${cleanCode}`, 'info');
+          }
         }
 
         function clearPhoneData() {
@@ -1693,8 +1836,14 @@
               if (payload.id && seenSyncIds.has(payload.id)) return;
               if (payload.id) seenSyncIds.add(payload.id);
 
-              if (payload.message.trim() === CMD_CLEAR) {
+              const msg = payload.message.trim();
+              if (msg === CMD_CLEAR) {
                 handleClearSignal(payload.id, true);
+                return;
+              }
+
+              if (msg.startsWith(CMD_DELETE_PREFIX)) {
+                removePhoneCode(msg.slice(CMD_DELETE_PREFIX.length), false);
                 return;
               }
 
